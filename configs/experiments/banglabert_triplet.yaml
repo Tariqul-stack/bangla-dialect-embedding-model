@@ -1,0 +1,10 @@
+base: ../base.yaml
+
+experiment:
+  name: banglabert_triplet
+
+model:
+  architecture: banglabert
+  banglabert_model: sagorsarker/bangla-bert-base
+  freeze_backbone: true                    # false = full fine-tuning (needs a GPU)
+  pooling: mean

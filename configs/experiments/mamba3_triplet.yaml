@@ -1,0 +1,7 @@
+base: ../base.yaml
+
+experiment:
+  name: mamba3_triplet
+
+model:
+  architecture: mamba3

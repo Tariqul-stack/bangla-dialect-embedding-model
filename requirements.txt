@@ -1,7 +1,20 @@
-torch
-transformers
-datasets
-sentencepiece
-numpy
-pyyaml
-tqdm
+torch>=2.2
+transformers>=4.40
+pandas>=2.0
+openpyxl>=3.1
+numpy>=1.24
+pyyaml>=6.0
+tqdm>=4.66
+sentencepiece>=0.2
+
+# export / deployment
+onnx>=1.15
+onnxruntime>=1.17
+psutil>=5.9
+
+# tests
+pytest>=7.4
+
+# optional
+# mamba-ssm>=2.2 ; causal-conv1d>=1.4     # CUDA kernels (model.use_cuda_kernels: true)
+# coremltools>=7.0                        # deployment/coreml_benchmark.py (macOS)

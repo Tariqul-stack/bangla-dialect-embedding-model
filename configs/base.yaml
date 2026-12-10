@@ -1,0 +1,65 @@
+# Shared defaults. Each file in configs/experiments/ inherits from this one
+# (`base: ../base.yaml`) and only lists what it changes.
+
+experiment:
+  name: base
+
+data:
+  files:
+    # ── Human-written parallel data (train / val / test) ──────────────────
+    - data/raw/parallel/local_language_dataset.xlsx   # lab corpus, 7 dialects (headers matched by name)
+    - path: data/raw/parallel/chittagong_v2.xlsx
+      columns: {বাংলা: standard, চট্টগ্রাম: chittagong}
+    - path: data/raw/parallel/std_to_rangpur.xlsx
+      columns: {Standard Bangla Language: standard, Rangpur Language: rangpur}
+    - path: data/raw/parallel/std_to_sylhet_anubhuti.xlsx
+      columns: {Standard Bangla Language: standard, Sylhet Language: sylheti}
+    - path: data/raw/parallel/std_to_barishal.csv
+      columns: {Standard Bangla: standard, Barishali: barishal}
+
+    # ── Chittagonian reconstructed from novels (machine-generated, OCR noise) ─
+    # Used for training only; val/test contain human-written pairs only.
+    - path: data/raw/novels/*_chittagong.*
+      columns: {Original: standard, Reconstructed: chittagong}
+      train_only: true
+      min_words: 3
+      max_length_ratio: 2.0              # drop run-away generations
+  max_seq_len: 128
+  train_ratio: 0.8
+  val_ratio: 0.1                           # test = the rest
+  split_seed: 42                           # fixed across training seeds → same test set
+  include_standard_pairs: false            # Standard→Standard self-pairs are trivial; off by default
+  drop_identical_pairs: true               # drop dialect sentences identical to their Standard sentence
+  num_workers: 0
+
+tokenizer:
+  name: sagorsarker/bangla-bert-base       # used by the SSM models
+
+model:
+  architecture: mamba3                     # mamba1 | mamba2 | mamba3 | banglabert | gemma2
+  d_model: 128
+  n_layers: 2
+  embed_dim: 128
+  d_state: 16
+  d_conv: 4
+  expand: 2
+  headdim: 64
+  dropout: 0.1
+  max_position: 512
+  use_cuda_kernels: false                  # true → mamba-ssm CUDA layers (mamba1/mamba2 only)
+
+training:
+  seed: 42
+  device: auto
+  epochs: 30
+  batch_size: 16
+  learning_rate: 1.0e-4
+  weight_decay: 0.01
+  warmup_ratio: 0.0
+  min_lr_ratio: 0.01
+  grad_clip: 1.0
+  loss: triplet                            # triplet | nt_xent
+  margin: 1.0                              # triplet
+  temperature: 0.07                        # nt_xent
+  selection_metric: mrr                    # best epoch chosen by validation MRR
+  early_stopping_patience: 0               # 0 = off

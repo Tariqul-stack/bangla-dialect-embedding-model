@@ -1,0 +1,19 @@
+base: ../base.yaml
+
+experiment:
+  name: mamba3_triplet_human_only
+
+# Data ablation: same as mamba3_triplet but WITHOUT the machine-reconstructed
+# novel data. Val/test are identical (human-written pairs, same split seed),
+# so the two runs are directly comparable.
+data:
+  files:
+    - data/raw/parallel/local_language_dataset.xlsx
+    - path: data/raw/parallel/chittagong_v2.xlsx
+      columns: {বাংলা: standard, চট্টগ্রাম: chittagong}
+    - path: data/raw/parallel/std_to_rangpur.xlsx
+      columns: {Standard Bangla Language: standard, Rangpur Language: rangpur}
+    - path: data/raw/parallel/std_to_sylhet_anubhuti.xlsx
+      columns: {Standard Bangla Language: standard, Sylhet Language: sylheti}
+    - path: data/raw/parallel/std_to_barishal.csv
+      columns: {Standard Bangla: standard, Barishali: barishal}

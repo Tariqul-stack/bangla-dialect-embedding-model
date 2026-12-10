@@ -1,0 +1,13 @@
+base: ../base.yaml
+
+experiment:
+  name: gemma2_triplet
+
+# Gemma is a gated model: accept its licence on Hugging Face and set HF_TOKEN.
+model:
+  architecture: gemma2
+  gemma_model: google/gemma-2-2b-it
+  freeze_backbone: true
+
+training:
+  batch_size: 8

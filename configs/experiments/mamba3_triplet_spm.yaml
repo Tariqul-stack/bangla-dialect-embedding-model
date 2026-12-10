@@ -1,0 +1,10 @@
+base: ../base.yaml
+
+experiment:
+  name: mamba3_triplet_spm
+
+# Tokenizer ablation: same as mamba3_triplet but with the Bangla–English
+# SentencePiece BPE tokenizer (32k vocab) instead of BanglaBERT's WordPiece
+# (102k vocab). Embedding table 3.2× smaller → model 13.4M → 4.4M params.
+tokenizer:
+  name: tokenizers/bn_en_bpe.model

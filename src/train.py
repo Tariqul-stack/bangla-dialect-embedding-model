@@ -1,192 +1,191 @@
+"""
+Train a dialect embedding model (optionally with knowledge distillation).
+
+Examples
+    python -m src.train --config configs/experiments/mamba3_triplet.yaml --seed 42
+    python -m src.train --config configs/experiments/mamba2_ntxent.yaml --seed 7 \
+        --set training.epochs=5 data.max_seq_len=64
+
+Outputs (runs/<experiment>/seed<seed>/)
+    config.yaml         resolved config
+    data_summary.json   corpus + split sizes
+    history.json        per-epoch losses and validation metrics
+    best.pt             model weights (+ config) of the best validation epoch
+    test_metrics.json   held-out test metrics of best.pt
+"""
+
+from __future__ import annotations
+
+import argparse
+import math
+import time
+from pathlib import Path
+
 import torch
-import yaml
-import os
+import torch.nn.functional as F
 from tqdm import tqdm
 
-from src.dataset import build_dataloaders
-from src.tokenizer import get_tokenizer
-from src.model import BanglaDialectEmbeddingModel, ContrastiveLoss, TripletLoss, BanglaBERTBaseline, Gemma2Baseline
-
-# ──────────────────────────────────────────────
-# Config loader
-# ──────────────────────────────────────────────
-
-def load_config(config_path="configs/config.yaml"):
-    with open(config_path, "r") as f:
-        return yaml.safe_load(f)
+from src.dataset import DataBundle
+from src.evaluate import evaluate_split, format_report, load_checkpoint
+from src.models import build_loss, build_model, count_parameters, tokenizer_name
+from src.tokenizer import get_tokenizer, vocab_size
+from src.utils import get_device, load_config, save_json, save_yaml, set_seed
 
 
-# ──────────────────────────────────────────────
-# Validation loop
-# ──────────────────────────────────────────────
+def _forward_pair(model, batch, device):
+    a = model(batch["input_ids"].to(device), batch["attention_mask"].to(device))
+    p = model(batch["standard_ids"].to(device), batch["standard_attention_mask"].to(device))
+    return a, p
 
-def validate(model, val_loader, criterion, device):
+
+@torch.no_grad()
+def _val_loss(model, loader, criterion, device):
     model.eval()
-    total_loss = 0.0
-
-    with torch.no_grad():
-        for batch in val_loader:
-            input_ids      = batch["input_ids"].to(device)
-            attention_mask = batch["attention_mask"].to(device)
-            standard_ids   = batch["standard_ids"].to(device)
-
-            # Dialect sentence embedding
-            dialect_emb  = model(input_ids, attention_mask)
-
-            # Standard Bangla embedding
-            # attention_mask for standard — all ones (no padding assumed)
-            std_mask     = (standard_ids != 0).long()
-            standard_emb = model(standard_ids, std_mask)
-
-            loss = criterion(dialect_emb, standard_emb)
-            total_loss += loss.item()
-
-    avg_loss = total_loss / len(val_loader)
-    return avg_loss
+    total, n = 0.0, 0
+    for batch in loader:
+        a, p = _forward_pair(model, batch, device)
+        total += criterion(a, p, batch["group_id"].to(device)).item()
+        n += 1
+    return total / max(n, 1)
 
 
-# ──────────────────────────────────────────────
-# Training loop
-# ──────────────────────────────────────────────
+def _trainable_state(model) -> dict:
+    """Skip frozen pre-trained backbones (they are re-downloaded on load)."""
+    state = model.state_dict()
+    if getattr(model, "freeze", False):
+        state = {k: v for k, v in state.items() if not k.startswith("backbone.")}
+    return state
 
-def train():
-    # 1. Load config
-    config = load_config()
-    torch.manual_seed(config["training"]["seed"])
 
-    # 2. Device
-    device = torch.device("cuda" if torch.cuda.is_available() else "cpu")
-    print(f"Device: {device}")
+def train(cfg: dict, run_dir: Path) -> dict:
+    tcfg, mcfg = cfg["training"], cfg["model"]
+    set_seed(tcfg["seed"], tcfg.get("deterministic", False))
+    device = get_device(tcfg.get("device", "auto"))
+    run_dir.mkdir(parents=True, exist_ok=True)
+    save_yaml(cfg, run_dir / "config.yaml")
 
-    # 3. Tokenizer
-    tokenizer = get_tokenizer()
+    tok_name = tokenizer_name(mcfg, cfg["tokenizer"]["name"])
+    tokenizer = get_tokenizer(tok_name)
+    data = DataBundle(cfg["data"], tokenizer)
+    summary = data.summary()
+    save_json(summary, run_dir / "data_summary.json")
+    print(f"Device: {device} | tokenizer: {tok_name}")
+    print(f"Data: {summary['corpus']['sentence_groups']} sentence groups, "
+          f"pairs train/val/test = {summary['train']['pairs']}/{summary['val']['pairs']}/"
+          f"{summary['test']['pairs']}")
 
-    # 4. DataLoaders
-    train_loader, val_loader, test_loader = build_dataloaders(
-        excel_path   = config["data"]["excel_path"],
-        tokenizer    = tokenizer,
-        max_seq_len  = config["data"]["max_seq_len"],
-        batch_size   = config["training"]["batch_size"],
-        train_ratio  = config["data"].get("train_ratio", 0.8),
-        val_ratio    = config["data"].get("val_ratio",   0.1),
-        seed         = config["training"]["seed"],
-    )
+    model = build_model(mcfg, vocab_size=vocab_size(tokenizer), pad_token_id=tokenizer.pad_token_id).to(device)
+    params = count_parameters(model)
+    print(f"Model: {mcfg['architecture']} | params {params['total']:,} "
+          f"(trainable {params['trainable']:,})")
 
-        # 5. Model
-    model_cfg = config.get('model', {})
-    architecture = model_cfg.get('architecture', 'mamba2')
+    # Optional knowledge distillation from a trained teacher
+    teacher, kd = None, cfg.get("distillation") or {}
+    if kd.get("teacher_checkpoint"):
+        teacher, t_tok, _, _ = load_checkpoint(kd["teacher_checkpoint"], device)
+        if t_tok.name_or_path != tokenizer.name_or_path:
+            raise ValueError("Teacher and student must use the same tokenizer")
+        teacher.requires_grad_(False)
+        print(f"Distillation: teacher={kd['teacher_checkpoint']} alpha={kd.get('alpha', 0.5)}")
 
-    if architecture == 'banglabert':
-        model = BanglaBERTBaseline(
-            embed_dim   = model_cfg.get('embed_dim', 128),
-            dropout     = model_cfg.get('dropout', 0.1),
-            freeze_bert = model_cfg.get('freeze_bert', True),
-        ).to(device)
-    elif architecture == 'gemma2':
-        model = Gemma2Baseline(
-            embed_dim    = model_cfg.get('embed_dim', 128),
-            dropout      = model_cfg.get('dropout', 0.1),
-            freeze_gemma = model_cfg.get('freeze_gemma', True),
-            model_name   = model_cfg.get('gemma_model', 'google/gemma-2-2b'),
-        ).to(device)
-    else:
-        model = BanglaDialectEmbeddingModel(
-            vocab_size   = model_cfg.get('vocab_size', 101975),
-            d_model      = model_cfg.get('d_model', 128),
-            n_layers     = model_cfg.get('n_layers', 2),
-            embed_dim    = model_cfg.get('embed_dim', 128),
-            d_state      = model_cfg.get('d_state', 16),
-            d_conv       = model_cfg.get('d_conv', 4),
-            expand       = model_cfg.get('expand', 2),
-            headdim      = model_cfg.get('headdim', 64),
-            dropout      = model_cfg.get('dropout', 0.1),
-            architecture = architecture,
-        ).to(device)
-    print(f"Model parameters: {sum(p.numel() for p in model.parameters()):,}")
+    criterion = build_loss(tcfg)
+    train_loader = data.loader("train", tcfg["batch_size"], shuffle=True, seed=tcfg["seed"])
+    val_loader = data.loader("val", tcfg["batch_size"])
 
-    # 6. Loss & Optimizer
-    loss_type = config["training"].get("loss", "nt_xent")
+    optimizer = torch.optim.AdamW([p for p in model.parameters() if p.requires_grad],
+                                  lr=tcfg["learning_rate"], weight_decay=tcfg.get("weight_decay", 0.01))
+    epochs = tcfg["epochs"]
+    total_steps = epochs * len(train_loader)
+    warmup = int(tcfg.get("warmup_ratio", 0.0) * total_steps)
 
-    if loss_type == "triplet":
-        criterion = TripletLoss(margin=config["training"].get("margin", 1.0))
-    else:
-        criterion = ContrastiveLoss(temperature=config["training"].get("temperature", 0.07))
+    def lr_lambda(step):
+        if step < warmup:
+            return (step + 1) / warmup
+        progress = (step - warmup) / max(1, total_steps - warmup)
+        return tcfg.get("min_lr_ratio", 0.01) + (1 - tcfg.get("min_lr_ratio", 0.01)) * 0.5 * (1 + math.cos(math.pi * progress))
 
-    optimizer = torch.optim.AdamW(
-        model.parameters(),
-        lr           = config["training"]["learning_rate"],
-        weight_decay = config["training"].get("weight_decay", 1e-2),
-    )
+    scheduler = torch.optim.lr_scheduler.LambdaLR(optimizer, lr_lambda)
 
-    # 7. LR Scheduler (optional — cosine decay)
-    scheduler = torch.optim.lr_scheduler.CosineAnnealingLR(
-        optimizer,
-        T_max = config["training"]["epochs"],
-    )
+    sel_metric = tcfg.get("selection_metric", "mrr")
+    patience = tcfg.get("early_stopping_patience", 0)
+    best, best_epoch, history, bad_epochs = -float("inf"), 0, [], 0
 
-    # 8. Checkpoint directory
-    ckpt_dir = config["training"].get("checkpoint_dir", "checkpoints")
-    os.makedirs(ckpt_dir, exist_ok=True)
-
-    best_val_loss = float("inf")
-
-    # ── Training epochs ───────────────────────
-    for epoch in range(1, config["training"]["epochs"] + 1):
+    for epoch in range(1, epochs + 1):
         model.train()
-        total_train_loss = 0.0
-
-        for batch in tqdm(train_loader, desc=f"Epoch {epoch}/{config['training']['epochs']}"):
-            input_ids      = batch["input_ids"].to(device)
-            attention_mask = batch["attention_mask"].to(device)
-            standard_ids   = batch["standard_ids"].to(device)
-
-            # Forward pass — dialect embedding
-            dialect_emb  = model(input_ids, attention_mask)
-
-            # Forward pass — standard Bangla embedding
-            std_mask     = (standard_ids != 0).long()
-            standard_emb = model(standard_ids, std_mask)
-
-            # Contrastive loss
-            loss = criterion(dialect_emb, standard_emb)
-
-            # Backward pass
-            optimizer.zero_grad()
+        t0, running = time.time(), 0.0
+        for batch in tqdm(train_loader, desc=f"Epoch {epoch}/{epochs}", leave=False):
+            gid = batch["group_id"].to(device)
+            a, p = _forward_pair(model, batch, device)
+            loss = criterion(a, p, gid)
+            if teacher is not None:
+                with torch.no_grad():
+                    ta, tp = _forward_pair(teacher, batch, device)
+                loss = loss + kd.get("alpha", 0.5) * (F.mse_loss(a, ta) + F.mse_loss(p, tp))
+            optimizer.zero_grad(set_to_none=True)
             loss.backward()
-            torch.nn.utils.clip_grad_norm_(model.parameters(), max_norm=1.0)
+            torch.nn.utils.clip_grad_norm_(model.parameters(), tcfg.get("grad_clip", 1.0))
             optimizer.step()
+            scheduler.step()
+            running += loss.item()
 
-            total_train_loss += loss.item()
+        model.eval()
+        val = evaluate_split(model, data, "val", device=device)
+        val_loss = _val_loss(model, val_loader, criterion, device)
+        row = {"epoch": epoch, "train_loss": running / len(train_loader), "val_loss": val_loss,
+               "val_mrr": val["mrr"], "val_recall@1": val["recall@1"], "val_gap": val["gap"],
+               "lr": scheduler.get_last_lr()[0], "seconds": round(time.time() - t0, 1)}
+        history.append(row)
+        save_json(history, run_dir / "history.json")
 
-        scheduler.step()
-
-        avg_train_loss = total_train_loss / len(train_loader)
-        avg_val_loss   = validate(model, val_loader, criterion, device)
-
-        print(
-            f"Epoch {epoch:02d} | "
-            f"Train Loss: {avg_train_loss:.4f} | "
-            f"Val Loss: {avg_val_loss:.4f} | "
-            f"LR: {scheduler.get_last_lr()[0]:.6f}"
-        )
-
-        # Save best checkpoint
-        if avg_val_loss < best_val_loss:
-            best_val_loss = avg_val_loss
-            ckpt_path = os.path.join(ckpt_dir, "best_model.pt")
+        score = val[sel_metric]
+        improved = score > best
+        print(f"Epoch {epoch:02d} | train {row['train_loss']:.4f} | val loss {val_loss:.4f} | "
+              f"val MRR {val['mrr']:.4f} | R@1 {val['recall@1']:.4f} | {row['seconds']}s"
+              + ("  ✓ best" if improved else ""))
+        if improved:
+            best, best_epoch, bad_epochs = score, epoch, 0
             torch.save({
-                "epoch":      epoch,
-                "model_state_dict": model.state_dict(),
-                "optimizer_state_dict": optimizer.state_dict(),
-                "val_loss":   avg_val_loss,
-            }, ckpt_path)
-            print(f"  ✓ Best model saved → {ckpt_path}")
+                "model_state_dict": _trainable_state(model),
+                "config": cfg,
+                "tokenizer": tok_name,
+                "vocab_size": vocab_size(tokenizer),
+                "pad_token_id": tokenizer.pad_token_id,
+                "epoch": epoch,
+                "val_metrics": {k: v for k, v in val.items() if k != "per_dialect"},
+                "params": params,
+            }, run_dir / "best.pt")
+        else:
+            bad_epochs += 1
+            if patience and bad_epochs >= patience:
+                print(f"Early stopping: no improvement for {patience} epochs.")
+                break
 
-    print("\nTraining complete.")
-    print(f"Best Val Loss: {best_val_loss:.4f}")
+    # Final held-out evaluation of the best checkpoint
+    model, _, _, _ = load_checkpoint(str(run_dir / "best.pt"), device)
+    test = evaluate_split(model, data, "test", device=device)
+    test.update({"best_epoch": best_epoch, "params": params,
+                 "experiment": cfg["experiment"]["name"], "seed": tcfg["seed"]})
+    save_json(test, run_dir / "test_metrics.json")
+    print("\n" + format_report(test, f"TEST — {cfg['experiment']['name']} seed {tcfg['seed']} "
+                                     f"(best epoch {best_epoch})"))
+    return test
 
 
-# ──────────────────────────────────────────────
+def main():
+    ap = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawTextHelpFormatter)
+    ap.add_argument("--config", required=True)
+    ap.add_argument("--seed", type=int, help="overrides training.seed")
+    ap.add_argument("--set", nargs="*", default=[], metavar="KEY=VALUE",
+                    help="override config values, e.g. training.epochs=5")
+    ap.add_argument("--runs-dir", default="runs")
+    args = ap.parse_args()
+
+    cfg = load_config(args.config, args.set)
+    if args.seed is not None:
+        cfg["training"]["seed"] = args.seed
+    run_dir = Path(args.runs_dir) / cfg["experiment"]["name"] / f"seed{cfg['training']['seed']}"
+    train(cfg, run_dir)
+
 
 if __name__ == "__main__":
-    train()
+    main()

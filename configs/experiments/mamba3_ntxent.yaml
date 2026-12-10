@@ -1,0 +1,10 @@
+base: ../base.yaml
+
+experiment:
+  name: mamba3_ntxent
+
+model:
+  architecture: mamba3
+
+training:
+  loss: nt_xent
