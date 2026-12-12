@@ -87,9 +87,9 @@ repository, copy the private data files, resume unfinished runs and save
 ### Train
 
 ```bash
-python -m src.train --config configs/experiments/mamba3_triplet.yaml --seed 42
+python -m src.train --config configs/experiments/mamba3_ntxent.yaml --seed 42
 # override any value
-python -m src.train --config configs/experiments/mamba2_triplet.yaml --seed 43 \
+python -m src.train --config configs/experiments/mamba2_ntxent.yaml --seed 43 \
     --set training.epochs=20 model.d_model=256 model.n_layers=4
 ```
 
@@ -99,28 +99,28 @@ epoch is chosen by **validation MRR**; the test split is used once, at the end.
 
 | Config | Model | Loss |
 |---|---|---|
-| `mamba1_triplet` | Mamba-1 encoder | Triplet |
-| `mamba2_triplet` | Mamba-2 encoder | Triplet |
-| `mamba3_triplet` | Mamba-3-style encoder | Triplet |
-| `mamba3_ntxent` | Mamba-3-style encoder | NT-Xent (loss ablation) |
-| `banglabert_triplet` | frozen BanglaBERT + head | Triplet |
-| `gemma2_triplet` | frozen Gemma-2-2B-it + head (gated, needs `HF_TOKEN`) | Triplet |
-| `mamba3_triplet_human_only` | Mamba-3-style, no novel data (data ablation) | Triplet |
-| `mamba3_triplet_spm` | Mamba-3-style with the Bangla–English SentencePiece tokenizer (tokenizer ablation) | Triplet |
+| `mamba3_ntxent` | Mamba-3-style encoder (main model) | NT-Xent |
+| `mamba2_ntxent` | Mamba-2 encoder | NT-Xent |
+| `mamba1_ntxent` | Mamba-1 encoder | NT-Xent |
+| `mamba3_triplet` | Mamba-3-style encoder | Triplet (loss ablation) |
+| `banglabert_ntxent` | frozen BanglaBERT (fp16) + head | NT-Xent |
+| `gemma2_ntxent` | frozen Gemma-2-2B-it + head (gated, needs `HF_TOKEN`) | NT-Xent |
+| `mamba3_ntxent_human_only` | Mamba-3-style, no novel data (data ablation) | NT-Xent |
+| `mamba3_ntxent_spm` | Mamba-3-style with the Bangla–English SentencePiece tokenizer (tokenizer ablation) | NT-Xent |
 | `student_kd` | small Mamba-3 student, distilled from a teacher | Triplet + MSE |
 
 ### All experiments, several seeds
 
 ```bash
 bash scripts/run_experiments.sh                     # seeds 42 43 44
-SEEDS="42 43 44 45 46" bash scripts/run_experiments.sh mamba3_triplet
+SEEDS="42 43 44 45 46" bash scripts/run_experiments.sh mamba3_ntxent
 python scripts/aggregate_results.py                 # → results/summary.md, summary.csv
 ```
 
 ### Evaluate
 
 ```bash
-python -m src.evaluate --run-dir runs/mamba3_triplet/seed42 --split test
+python -m src.evaluate --run-dir runs/mamba3_ntxent/seed42 --split test
 ```
 
 **Protocol.** Queries are the dialect sentences of the held-out split
@@ -133,7 +133,7 @@ correct Standard sentence (`pos_sim`), mean cosine to all others
 
 ```bash
 python -m src.train --config configs/experiments/student_kd.yaml --seed 42 \
-    --set distillation.teacher_checkpoint=runs/mamba3_triplet/seed42/best.pt
+    --set distillation.teacher_checkpoint=runs/mamba3_ntxent/seed42/best.pt
 python -m src.export --run-dir runs/student_kd/seed42
 ```
 
@@ -180,7 +180,7 @@ sentences, 29,978 dialect sentences in total.
 The novel data is produced by a lexical-substitution + reconstruction
 pipeline over OCR'd books, so it is noisier than human data; it is used for
 training only, and validation/test contain human-written pairs only
-(1,449 / 1,488 pairs). `mamba3_triplet_human_only` trains without it on the
+(1,449 / 1,488 pairs). `mamba3_ntxent_human_only` trains without it on the
 same val/test set, to measure whether it helps.
 
 Only the lab corpus is published in this repository; keep the other files
@@ -191,6 +191,20 @@ locally or in a private Kaggle dataset. Adding data: see
 
 Final results (mean ± std over seeds) will be written to
 `results/summary.md` by `scripts/aggregate_results.py`.
+
+**First full runs (seed 42, 30 epochs, Kaggle T4, December 2026)** — test split:
+
+| Run | Loss | R@1 | MRR |
+|---|---|---|---|
+| mamba3 | Triplet | 0.229 | 0.336 |
+| mamba2 | Triplet | 0.212 | 0.325 |
+| mamba3, human data only | Triplet | 0.308 | 0.420 |
+| mamba3, SentencePiece tokenizer | Triplet | 0.182 | 0.294 |
+| **mamba3** | **NT-Xent** | **0.852** | **0.884** |
+
+NT-Xent (all in-batch negatives) is far better than the triplet loss (one
+random negative), so NT-Xent is the default loss and triplet is kept as the
+loss ablation. Single seed — to be confirmed over three seeds.
 
 Results produced before December 2026 are kept in
 [`results/legacy_results_2026.md`](results/legacy_results_2026.md) for the

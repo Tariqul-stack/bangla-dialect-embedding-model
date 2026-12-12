@@ -65,7 +65,7 @@ re-evaluated test metrics), `results/compression.csv`,
 
 - `TIME_BUDGET_H` (default 11 h) stops starting new runs near the session
   limit; a run that is cut off restarts from scratch next session.
-- `mamba1_triplet` uses an exact sequential scan and is the slowest; it is
+- `mamba1_ntxent` uses an exact sequential scan and is the slowest; it is
   last in the list.
 - Gemma-2 is not in the default list (gated model, needs `HF_TOKEN` as a
   Kaggle secret and a lot of GPU memory).

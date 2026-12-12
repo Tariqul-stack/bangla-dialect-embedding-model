@@ -1,7 +1,7 @@
 base: ../base.yaml
 
 experiment:
-  name: mamba1_triplet
+  name: mamba1_ntxent
 
 model:
   architecture: mamba1

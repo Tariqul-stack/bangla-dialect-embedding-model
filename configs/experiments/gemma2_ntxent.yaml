@@ -1,7 +1,7 @@
 base: ../base.yaml
 
 experiment:
-  name: gemma2_triplet
+  name: gemma2_ntxent
 
 # Gemma is a gated model: accept its licence on Hugging Face and set HF_TOKEN.
 model:

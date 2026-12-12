@@ -3,8 +3,6 @@ base: ../base.yaml
 experiment:
   name: mamba3_ntxent
 
+# Main model: Mamba-3-style encoder + NT-Xent (base.yaml defaults).
 model:
   architecture: mamba3
-
-training:
-  loss: nt_xent

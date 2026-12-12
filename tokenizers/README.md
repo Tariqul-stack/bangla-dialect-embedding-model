@@ -16,7 +16,7 @@ CC BY-NC-SA 4.0, so this tokenizer is for non-commercial research use.
 Use it with an SSM model:
 
 ```bash
-python -m src.train --config configs/experiments/mamba3_triplet.yaml \
+python -m src.train --config configs/experiments/mamba3_ntxent.yaml \
     --set tokenizer.name=tokenizers/bn_en_bpe.model
 ```
 
@@ -37,5 +37,8 @@ Extrinsic pilot (Mamba-2, human-written data only, 5 epochs, seed 42, CPU):
 | Bangla–English SPM (32k) | **4.4 M** | 0.185 | 0.280 | **51** |
 
 BanglaBERT's tokenizer stays the default; this one is kept as an ablation
-(`configs/experiments/mamba3_triplet_spm.yaml`). The pilot is short and
+(`configs/experiments/mamba3_ntxent_spm.yaml`). The pilot is short and
 single-seed — confirm with the full 30-epoch, 3-seed runs.
+
+Full run, seed 42, triplet loss (Dec 2026): test MRR 0.294 (SPM) vs 0.336
+(BanglaBERT tokenizer) — same direction as the pilot.

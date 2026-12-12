@@ -3,5 +3,10 @@ base: ../base.yaml
 experiment:
   name: mamba3_triplet
 
+# Loss ablation: same as mamba3_ntxent but with the cosine triplet loss
+# (one random in-batch negative per anchor, margin 1.0).
 model:
   architecture: mamba3
+
+training:
+  loss: triplet

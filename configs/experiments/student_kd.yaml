@@ -6,7 +6,7 @@ experiment:
 # Distil a trained teacher into a smaller student of the same architecture.
 # Set the teacher path on the command line:
 #   python -m src.train --config configs/experiments/student_kd.yaml \
-#       --set distillation.teacher_checkpoint=runs/mamba3_triplet/seed42/best.pt
+#       --set distillation.teacher_checkpoint=runs/mamba3_ntxent/seed42/best.pt
 model:
   architecture: mamba3
   d_model: 64

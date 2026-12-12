@@ -50,8 +50,14 @@ class HFEncoderBaseline(nn.Module):
     def forward(self, input_ids, attention_mask=None):
         if attention_mask is None:
             attention_mask = torch.ones_like(input_ids)
-        ctx = torch.no_grad() if self.freeze else contextlib.nullcontext()
-        with ctx:
+        if self.freeze:
+            # Frozen backbone: no gradients, and fp16 on GPU (2-3x faster on a T4).
+            amp = (torch.autocast("cuda", dtype=torch.float16)
+                   if input_ids.is_cuda else contextlib.nullcontext())
+            with torch.no_grad(), amp:
+                hidden = self.backbone(input_ids=input_ids,
+                                       attention_mask=attention_mask).last_hidden_state
+        else:
             hidden = self.backbone(input_ids=input_ids,
                                    attention_mask=attention_mask).last_hidden_state
         hidden = hidden.float()

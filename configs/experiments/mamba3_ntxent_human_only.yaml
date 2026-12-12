@@ -1,9 +1,9 @@
 base: ../base.yaml
 
 experiment:
-  name: mamba3_triplet_human_only
+  name: mamba3_ntxent_human_only
 
-# Data ablation: same as mamba3_triplet but WITHOUT the machine-reconstructed
+# Data ablation: same as mamba3_ntxent but WITHOUT the machine-reconstructed
 # novel data. Val/test are identical (human-written pairs, same split seed),
 # so the two runs are directly comparable.
 data:

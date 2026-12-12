@@ -1,7 +1,7 @@
 base: ../base.yaml
 
 experiment:
-  name: banglabert_triplet
+  name: banglabert_ntxent
 
 model:
   architecture: banglabert

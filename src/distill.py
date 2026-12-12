@@ -6,7 +6,7 @@ Knowledge distillation is handled by src.train: a config with
                                + MSE(student_standard, teacher_standard))
 
     python -m src.distill --config configs/experiments/student_kd.yaml \
-        --set distillation.teacher_checkpoint=runs/mamba3_triplet/seed42/best.pt
+        --set distillation.teacher_checkpoint=runs/mamba3_ntxent/seed42/best.pt
 """
 
 from src.train import main

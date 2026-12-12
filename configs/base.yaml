@@ -58,7 +58,7 @@ training:
   warmup_ratio: 0.0
   min_lr_ratio: 0.01
   grad_clip: 1.0
-  loss: triplet                            # triplet | nt_xent
+  loss: nt_xent                            # nt_xent | triplet (ablation)
   margin: 1.0                              # triplet
   temperature: 0.07                        # nt_xent
   selection_metric: mrr                    # best epoch chosen by validation MRR
