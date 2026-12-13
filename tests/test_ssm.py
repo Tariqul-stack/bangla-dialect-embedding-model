@@ -8,7 +8,9 @@ Run:  python -m pytest tests -q
 import torch
 import torch.nn.functional as F
 
-from src.models.ssm import Mamba1Mixer, Mamba2Mixer, Mamba3Mixer, _rotate_pairs
+from src.models.ssm import (Mamba1Mixer, Mamba2Mixer, Mamba3Mixer, _rotate_pairs,
+                            selective_scan_chunked, selective_scan_parallel,
+                            selective_scan_sequential)
 
 torch.manual_seed(0)
 B, L, D = 2, 12, 32
@@ -99,3 +101,40 @@ def test_long_sequence_is_finite():
         m = cls(D, d_state=8, headdim=16)
         y = m(torch.randn(2, 256, D))
         assert torch.isfinite(y).all()
+
+
+def test_mamba1_chunked_scan_matches_sequential():
+    """Forward values and gradients, including a length that is not a multiple of the chunk."""
+    for L_, chunk in ((12, 4), (13, 5), (7, 16)):
+        g = torch.Generator().manual_seed(L_)
+        a = (-torch.rand(2, L_, 6, 4, generator=g, dtype=torch.float64) * 3).requires_grad_()
+        x = torch.randn(2, L_, 6, 4, generator=g, dtype=torch.float64, requires_grad=True)
+        c = torch.randn(2, L_, 4, generator=g, dtype=torch.float64, requires_grad=True)
+        ref = selective_scan_sequential(a, x, c)
+        gr = torch.autograd.grad(ref.sum(), (a, x, c))
+        for out in (selective_scan_chunked(a, x, c, chunk), selective_scan_parallel(a, x, c)):
+            torch.testing.assert_close(out, ref)
+            go = torch.autograd.grad(out.sum(), (a, x, c))
+            for p, q in zip(go, gr):
+                torch.testing.assert_close(p, q)
+
+
+def test_mamba1_mixer_chunked_equals_sequential():
+    m = Mamba1Mixer(D, d_state=8).double()
+    u = torch.randn(B, L, D, dtype=torch.float64)
+    m.scan = "sequential"
+    ref = m(u)
+    for mode in ("chunked", "parallel"):
+        m.scan = mode
+        torch.testing.assert_close(m(u), ref)
+
+
+def test_mamba1_chunked_scan_stable_with_large_dt():
+    """Very fast decay (large dt*|A|) must not overflow."""
+    a = torch.full((1, 64, 4, 4), -80.0)
+    x = torch.randn(1, 64, 4, 4)
+    c = torch.randn(1, 64, 4)
+    ref = selective_scan_sequential(a, x, c)
+    for out in (selective_scan_chunked(a, x, c, 16), selective_scan_parallel(a, x, c)):
+        assert torch.isfinite(out).all()
+        torch.testing.assert_close(out, ref)

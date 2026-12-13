@@ -9,7 +9,8 @@ Implementation notes
 --------------------
 * ``Mamba1Mixer`` — selective scan (S6) from Gu & Dao (2023): per-channel
   diagonal A (d_inner x d_state), input-dependent dt, B, C. The recurrence is
-  computed exactly with a sequential scan over the sequence.
+  computed exactly with a log2(L)-step parallel prefix scan (a sequential and
+  a chunked reference implementation are kept for testing).
 * ``Mamba2Mixer`` — SSD layer from Dao & Gu (2024): one scalar A per head,
   shared B/C (ngroups = 1), gated RMSNorm before the output projection. The
   scan is computed exactly in its quadratic "dual" (attention-like) form,
@@ -109,12 +110,70 @@ def _rotate_pairs(x: torch.Tensor, angle: torch.Tensor) -> torch.Tensor:
 # ─────────────────────────────────────────────────────────────────────────────
 # Mamba-1 (S6 selective scan)
 # ─────────────────────────────────────────────────────────────────────────────
+def selective_scan_sequential(dA_log, dBx, C):
+    """Reference S6 recurrence, one step at a time.
+    dA_log, dBx: (B, L, Di, N);  C: (B, L, N)  ->  y: (B, L, Di)"""
+    h = torch.zeros_like(dBx[:, 0])
+    ys = []
+    for t in range(dBx.size(1)):
+        h = torch.exp(dA_log[:, t]) * h + dBx[:, t]
+        ys.append(torch.einsum("bdn,bn->bd", h, C[:, t]))
+    return torch.stack(ys, dim=1)
+
+
+def selective_scan_chunked(dA_log, dBx, C, chunk: int = 16):
+    """
+    The same S6 recurrence, computed exactly but chunk by chunk:
+    inside a chunk all steps are done in parallel with a stable pairwise
+    decay matrix exp(S_t - S_s) (s <= t); only the state passes between chunks.
+    L/chunk sequential steps instead of L.
+    """
+    Bsz, L, Di, N = dBx.shape
+    h = dBx.new_zeros(Bsz, Di, N)
+    ys = []
+    for start in range(0, L, chunk):
+        a = dA_log[:, start:start + chunk]                        # (B, T, Di, N)
+        x = dBx[:, start:start + chunk]
+        c = C[:, start:start + chunk]                             # (B, T, N)
+        T = a.size(1)
+        S = torch.cumsum(a, dim=1)                                # log-decay from chunk start
+        diff = S.unsqueeze(2) - S.unsqueeze(1)                    # (B, T, T, Di, N): t, s
+        causal = torch.tril(torch.ones(T, T, dtype=torch.bool, device=a.device))
+        decay = torch.exp(diff.masked_fill(~causal[None, :, :, None, None], float("-inf")))
+        y = torch.einsum("btsdn,bsdn->btdn", decay, x)            # intra-chunk contributions
+        y = y + torch.exp(S) * h.unsqueeze(1)                     # carried-in state
+        ys.append(torch.einsum("btdn,btn->btd", y, c))
+        h = y[:, -1]                                              # state after the chunk
+    return torch.cat(ys, dim=1)
+
+
+def selective_scan_parallel(dA_log, dBx, C):
+    """
+    The same S6 recurrence via a Hillis-Steele parallel prefix scan over the
+    affine maps h -> a*h + b:  log2(L) vectorised steps instead of L.
+    Decays are multiplied (all <= 1), so the scan is numerically stable.
+    """
+    a = torch.exp(dA_log)                                         # (B, L, Di, N)
+    b = dBx
+    L = a.size(1)
+    step = 1
+    while step < L:
+        a_prev = F.pad(a[:, :-step], (0, 0, 0, 0, step, 0), value=1.0)
+        b_prev = F.pad(b[:, :-step], (0, 0, 0, 0, step, 0), value=0.0)
+        b = a * b_prev + b
+        a = a * a_prev
+        step *= 2
+    return torch.einsum("bldn,bln->bld", b, C)                    # b now holds h_t
+
+
 class Mamba1Mixer(nn.Module):
-    def __init__(self, d_model: int, d_state: int = 16, d_conv: int = 4, expand: int = 2, **_):
+    def __init__(self, d_model: int, d_state: int = 16, d_conv: int = 4, expand: int = 2,
+                 scan: str = "parallel", **_):
         super().__init__()
         self.d_inner = expand * d_model
         self.d_state = d_state
         self.dt_rank = math.ceil(d_model / 16)
+        self.scan = scan                                          # parallel | chunked | sequential
 
         self.in_proj = nn.Linear(d_model, 2 * self.d_inner, bias=False)
         self.conv = _CausalConv(self.d_inner, d_conv)
@@ -135,16 +194,15 @@ class Mamba1Mixer(nn.Module):
         dt = F.softplus(self.dt_proj(dt) + self.dt_bias)          # (B, L, Di)
         A = -torch.exp(self.A_log.float())                        # (Di, N)
 
-        dA = torch.exp(dt.unsqueeze(-1) * A)                      # (B, L, Di, N)
+        dA_log = dt.unsqueeze(-1) * A                             # (B, L, Di, N)
         dBx = (dt * x).unsqueeze(-1) * Bm.unsqueeze(2)            # (B, L, Di, N)
-
-        h = torch.zeros_like(dA[:, 0])
-        ys = []
-        for t in range(u.size(1)):                                # exact recurrence
-            h = dA[:, t] * h + dBx[:, t]
-            ys.append(torch.einsum("bdn,bn->bd", h, Cm[:, t]))
-        y = torch.stack(ys, dim=1) + x * self.D
-
+        if self.scan == "parallel":
+            y = selective_scan_parallel(dA_log, dBx, Cm)
+        elif self.scan == "chunked":
+            y = selective_scan_chunked(dA_log, dBx, Cm)
+        else:
+            y = selective_scan_sequential(dA_log, dBx, Cm)
+        y = y + x * self.D
         return self.out_proj(y * F.silu(z))
 
 
