@@ -76,7 +76,10 @@ def _set_rng_state(state: dict, loader):
     np.random.set_state(state["numpy"])
     torch.set_rng_state(state["torch"])
     if state.get("cuda") is not None and torch.cuda.is_available():
-        torch.cuda.set_rng_state_all(state["cuda"])
+        # The saved state may come from a machine with a different GPU count
+        # (e.g. Kaggle T4 x2 -> Colab single T4): restore what fits.
+        for i, s in enumerate(state["cuda"][:torch.cuda.device_count()]):
+            torch.cuda.set_rng_state(s, i)
     if state.get("loader") is not None and loader.generator is not None:
         loader.generator.set_state(state["loader"])
 
