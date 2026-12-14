@@ -19,17 +19,20 @@ from pathlib import Path
 
 import torch
 
-from src.dataset import DataBundle
+from src.dataset import DataBundle, PairDataset
 from src.evaluate import evaluate_split, load_checkpoint
 from src.utils import file_size_mb, save_json
 
 
-def quantize_int8(model: torch.nn.Module) -> torch.nn.Module:
-    """Dynamic INT8 for Linear + weight-only INT8 for nn.Embedding (the largest tensor)."""
+def quantize_int8(model: torch.nn.Module, embeddings: bool = True) -> torch.nn.Module:
+    """Dynamic INT8 for Linear + weight-only INT8 for nn.Embedding (the largest tensor).
+    ``embeddings=False`` keeps embedding tables in FP32 (Hugging Face encoders: their
+    quantised embedding lookup rejects the non-contiguous position ids)."""
     from torch.ao.quantization import (default_dynamic_qconfig,
                                        float_qparams_weight_only_qconfig, quantize_dynamic)
-    qconfig = {torch.nn.Linear: default_dynamic_qconfig,
-               torch.nn.Embedding: float_qparams_weight_only_qconfig}
+    qconfig = {torch.nn.Linear: default_dynamic_qconfig}
+    if embeddings:
+        qconfig[torch.nn.Embedding] = float_qparams_weight_only_qconfig
     return quantize_dynamic(model, qconfig_spec=qconfig, dtype=torch.qint8)
 
 
@@ -58,6 +61,19 @@ class OnnxEmbedder:
         return torch.from_numpy(out)
 
 
+@torch.no_grad()
+def save_reference(model, data, path: Path, n: int = 64):
+    """Inputs + FP32 embeddings of n test sentences, to check a deployed model on another
+    device (deployment/pi_benchmark.py --reference)."""
+    import numpy as np
+    ds = PairDataset(data.samples("test")[:n], data.tokenizer, data.max_seq_len)
+    ids = torch.stack([ds[i]["input_ids"] for i in range(len(ds))])
+    mask = torch.stack([ds[i]["attention_mask"] for i in range(len(ds))])
+    emb = model(ids, mask)
+    np.savez(path, input_ids=ids.numpy().astype("int64"), attention_mask=mask.numpy().astype("int64"),
+             embeddings=emb.float().numpy())
+
+
 def _summary(m: dict) -> dict:
     return {k: round(m[k], 4) for k in ("pos_sim", "gap", "recall@1", "recall@5", "mrr")}
 
@@ -66,6 +82,8 @@ def main():
     ap = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawTextHelpFormatter)
     ap.add_argument("--run-dir", required=True)
     ap.add_argument("--skip-onnx", action="store_true")
+    ap.add_argument("--reference-n", type=int, default=64,
+                    help="test sentences saved to export/reference.npz for on-device checks")
     args = ap.parse_args()
 
     run_dir = Path(args.run_dir)
@@ -73,10 +91,12 @@ def main():
     out.mkdir(parents=True, exist_ok=True)
 
     model, tokenizer, cfg, ckpt = load_checkpoint(str(run_dir / "best.pt"), "cpu")
-    if cfg["model"]["architecture"] not in ("mamba1", "mamba2", "mamba3"):
-        raise SystemExit("Export is only supported for the SSM models.")
+    if cfg["model"]["architecture"] not in ("mamba1", "mamba2", "mamba3", "banglabert"):
+        raise SystemExit("Export is supported for the SSM models and the BanglaBERT baseline.")
+    model = model.float()
     data = DataBundle(cfg["data"], tokenizer)
     seq_len = data.max_seq_len
+    save_reference(model, data, out / "reference.npz", n=args.reference_n)
 
     report = {"checkpoint": str(run_dir / "best.pt"), "seq_len": seq_len,
               "params": ckpt.get("params"), "variants": {}}
@@ -86,7 +106,7 @@ def main():
         "file": "model_fp32.pt", "size_mb": round(file_size_mb(out / "model_fp32.pt"), 2),
         "test": _summary(evaluate_split(model, data, "test"))}
 
-    qmodel = quantize_int8(model)
+    qmodel = quantize_int8(model, embeddings=cfg["model"]["architecture"] != "banglabert")
     torch.save(qmodel.state_dict(), out / "model_int8.pt")
     report["variants"]["pytorch_int8"] = {
         "file": "model_int8.pt", "size_mb": round(file_size_mb(out / "model_int8.pt"), 2),
