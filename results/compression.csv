@@ -1,0 +1,9 @@
+model,variant,size_mb,pos_sim,gap,recall@1,recall@5,mrr
+mamba1_ntxent,pytorch_fp32,53.71,0.7909,0.7851,0.8515,0.922,0.8851
+mamba1_ntxent,pytorch_int8,14.31,0.7897,0.7836,0.8515,0.9214,0.8847
+mamba1_ntxent,onnx_fp32,53.81,0.7909,0.7851,0.8515,0.922,0.8851
+mamba1_ntxent,onnx_int8,13.62,0.7903,0.7845,0.8508,0.922,0.8846
+student_kd,pytorch_fp32,26.63,0.8082,0.7985,0.838,0.9133,0.8752
+student_kd,pytorch_int8,7.52,0.8071,0.7972,0.8394,0.9167,0.8758
+student_kd,onnx_fp32,26.72,0.8082,0.7985,0.838,0.9133,0.8752
+student_kd,onnx_int8,6.83,0.8077,0.7977,0.8401,0.9153,0.8759
