@@ -1,0 +1,10 @@
+base: ../base.yaml
+
+# Control for student_kd: the same small Mamba1 model trained without a teacher.
+# The difference between the two is the effect of distillation.
+experiment:
+  name: student_no_kd
+
+model:
+  architecture: mamba1
+  d_model: 64
